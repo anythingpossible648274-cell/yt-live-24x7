@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>24/7 YouTube Live Studio</title>
+  <style>
+    :root {
+      --bg: #0a1128;
+      --card: #121f3d;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --danger: #ef4444;
+      --warning: #f59e0b;
+      --success: #10b981;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; }
+    .container { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; text-align: center; margin-bottom: 16px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .tab-btn {
+      flex: 1; padding: 12px; border: none; border-radius: 10px;
+      background: var(--card); color: var(--muted); font-weight: 600; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--accent); color: white; }
+    .card { background: var(--card); border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
+    input[type="text"], input[type="file"] {
+      width: 100%; padding: 11px; border-radius: 8px; border: 1px solid #1e3a8a;
+      background: #0f172a; color: white; font-size: 0.95rem;
+    }
+    .btn {
+      width: 100%; padding: 12px; margin-top: 14px; border: none; border-radius: 8px;
+      font-weight: 600; font-size: 1rem; cursor: pointer; color: white; background: var(--accent);
+    }
+    .btn:hover { background: var(--accent-hover); }
+    .btn-sm { padding: 8px 12px; font-size: 0.82rem; width: auto; margin-top: 0; }
+    .btn-danger { background: var(--danger); }
+    .btn-warning { background: var(--warning); color: #111; }
+    .btn-success { background: var(--success); }
+    .badge {
+      display: inline-block; padding: 3px 8px; border-radius: 99px; font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
+    }
+    .badge.live { background: rgba(239,68,68,0.2); color: #f87171; }
+    .badge.paused { background: rgba(245,158,11,0.2); color: #fbbf24; }
+    .badge.ended { background: rgba(148,163,184,0.2); color: #cbd5e1; }
+    .stream-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .stream-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; word-break: break-all; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .hidden { display: none; }
+    #statusMsg { text-align: center; margin-top: 10px; font-size: 0.9rem; color: #60a5fa; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🔴 24/7 YouTube Live Studio</h1>
+
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('new')">Go Live</button>
+      <button class="tab-btn" onclick="switchTab('manage')">Live & Past Streams</button>
+    </div>
+
+    <!-- TAB 1: GO LIVE -->
+    <div id="tab-new" class="card">
+      <form id="liveForm">
+        <label>Stream Title</label>
+        <input type="text" name="title" placeholder="e.g. Lofi Beats 24/7" required />
+
+        <label>YouTube RTMP URL</label>
+        <input type="text" name="rtmpUrl" value="rtmp://a.rtmp.youtube.com/live2" required />
+
+        <label>YouTube Stream Key</label>
+        <input type="text" name="streamKey" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx" required />
+
+        <label>Upload Pre-Recorded Video (MP4)</label>
+        <input type="file" name="video" accept="video/*" required />
+
+        <button type="submit" class="btn">🚀 Go Live (24/7 Loop)</button>
+      </form>
+      <div id="statusMsg"></div>
+    </div>
+
+    <!-- TAB 2: MANAGE STREAMS -->
+    <div id="tab-manage" class="hidden">
+      <div id="streamsList">Loading streams...</div>
+    </div>
+  </div>
+
+  <script>
+    function switchTab(tab) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      if (tab === 'new') {
+        document.querySelectorAll('.tab-btn')[0].classList.add('active');
+        document.getElementById('tab-new').classList.remove('hidden');
+        document.getElementById('tab-manage').classList.add('hidden');
+      } else {
+        document.querySelectorAll('.tab-btn')[1].classList.add('active');
+        document.getElementById('tab-new').classList.add('hidden');
+        document.getElementById('tab-manage').classList.remove('hidden');
+        loadStreams();
+      }
+    }
+
+    document.getElementById('liveForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('statusMsg');
+      msg.textContent = 'Uploading video & starting stream... please wait.';
+      const formData = new FormData(e.target);
+
+      try {
+        const res = await fetch('/api/go-live', { method: 'POST', body: formData });
+        const data = await res.json();
+        if (data.success) {
+          msg.textContent = '✅ Stream is LIVE in the background! You can close this page.';
+          e.target.reset();
+        } else {
+          msg.textContent = '❌ ' + (data.error || 'Failed to start stream');
+        }
+      } catch (err) {
+        msg.textContent = '❌ Upload error. Check server connection.';
+      }
+    });
+
+    async function loadStreams() {
+      const container = document.getElementById('streamsList');
+      const res = await fetch('/api/streams');
+      const streams = await res.json();
+
+      if (!streams.length) {
+        container.innerHTML = '<div class="card" style="text-align:center;color:#94a3b8;">No streams yet.</div>';
+        return;
+      }
+
+      container.innerHTML = streams.map(s => `
+        <div class="card">
+          <div class="stream-header">
+            <strong>${s.title}</strong>
+            <span class="badge ${s.status}">${s.status}</span>
+          </div>
+          <div class="stream-meta">
+            Video: ${s.videoName}<br>
+            Key: ••••${s.streamKey.slice(-4)}<br>
+            Started: ${new Date(s.startedAt).toLocaleString()}
+            ${s.endedAt ? `<br>Ended: ${new Date(s.endedAt).toLocaleString()}` : ''}
+          </div>
+          <div class="actions">
+            ${s.status === 'live' ? `<button class="btn btn-sm btn-warning" onclick="actionStream('${s.id}', 'pause')">⏸ Pause</button>` : ''}
+            ${s.status === 'paused' ? `<button class="btn btn-sm btn-success" onclick="actionStream('${s.id}', 'resume')">▶ Resume</button>` : ''}
+            ${s.status !== 'ended' ? `<button class="btn btn-sm btn-danger" onclick="actionStream('${s.id}', 'end')">⏹ End Live</button>` : ''}
+            ${s.status !== 'ended' ? `<button class="btn btn-sm" onclick="changeKey('${s.id}')">🔑 Change Key</button>` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function actionStream(id, act) {
+      await fetch(`/api/streams/${id}/${act}`, { method: 'POST' });
+      loadStreams();
+    }
+
+    async function changeKey(id) {
+      const newStreamKey = prompt('Enter new YouTube Stream Key:');
+      if (!newStreamKey) return;
+      await fetch(`/api/streams/${id}/key`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newStreamKey })
+      });
+      loadStreams();
+    }
+  </script>
+</body>
+</html>
