@@ -138,7 +138,6 @@ function startFFmpeg(stream) {
       );
     }
 
-    // Re-encode at lightweight 480p 24fps so Render free tier doesn't crash
     args.push(
       '-vf', `scale=854:480,${drawFilters.join(',')}`,
       '-r', '24',
@@ -158,7 +157,6 @@ function startFFmpeg(stream) {
       rtmpDestination
     );
   } else {
-    // No overlay = ultra-lightweight copy mode (best 24/7 stability)
     args.push('-c', 'copy', '-f', 'flv', rtmpDestination);
   }
 
@@ -249,4 +247,44 @@ app.post('/api/streams/:id/resume', (req, res) => {
   res.json({ success: true, stream });
 });
 
-app.post('/api
+app.post('/api/streams/:id/end', (req, res) => {
+  const stream = streams.find(s => s.id === req.params.id);
+  if (!stream) return res.status(404).json({ error: 'Stream not found' });
+
+  stream.status = 'ended';
+  stream.endedAt = new Date().toISOString();
+  saveStreams();
+  if (activeProcesses[stream.id]) {
+    activeProcesses[stream.id].kill('SIGKILL');
+    delete activeProcesses[stream.id];
+  }
+  stopOverlayPoller(stream.id);
+  res.json({ success: true, stream });
+});
+
+app.post('/api/streams/:id/key', (req, res) => {
+  const { newStreamKey } = req.body;
+  const stream = streams.find(s => s.id === req.params.id);
+  if (!stream) return res.status(404).json({ error: 'Stream not found' });
+  if (!newStreamKey) return res.status(400).json({ error: 'New stream key required' });
+
+  const wasLive = stream.status === 'live';
+  stream.status = 'paused';
+  if (activeProcesses[stream.id]) {
+    activeProcesses[stream.id].kill('SIGINT');
+    delete activeProcesses[stream.id];
+  }
+  stopOverlayPoller(stream.id);
+
+  stream.streamKey = newStreamKey.trim();
+  if (wasLive) {
+    stream.status = 'live';
+    saveStreams();
+    startFFmpeg(stream);
+  } else {
+    saveStreams();
+  }
+  res.json({ success: true, stream });
+});
+
+app.listen(PORT, '0.0.0.0', () => console.log(`24/7 Live Server running on port ${PORT}`));
