@@ -7,6 +7,10 @@ const fs = require('fs');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Built-in defaults for @YouMustKnow-d7u
+const DEFAULT_YT_API_KEY = 'AIzaSyBlAmR8yvv-lsFm1erXfFgfWRtui2z8xgs';
+const DEFAULT_YT_HANDLE = 'youmustknow-d7u';
+
 app.use(express.json());
 app.use(express.static('Public'));
 
@@ -50,7 +54,8 @@ function sanitizeOverlayText(text) {
 }
 
 function startOverlayPoller(stream) {
-  if (!stream.ytApiKey) return;
+  const apiKey = stream.ytApiKey || DEFAULT_YT_API_KEY;
+  if (!apiKey) return;
 
   const subsFile = path.join(overlayDir, `${stream.id}-subs.txt`);
   const chatFile = path.join(overlayDir, `${stream.id}-chat.txt`);
@@ -61,28 +66,31 @@ function startOverlayPoller(stream) {
 
   async function poll() {
     try {
-      if (stream.ytChannelId) {
-        const chRes = await fetch(
-          `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(stream.ytChannelId)}&key=${encodeURIComponent(stream.ytApiKey)}`
-        );
-        const chData = await chRes.json();
-        const subCount = chData?.items?.[0]?.statistics?.subscriberCount;
-        if (subCount !== undefined) {
-          fs.writeFileSync(subsFile, `SUBSCRIBERS: ${Number(subCount).toLocaleString()}`);
-        }
+      // 1. Live Subscriber Count via Channel ID or @handle
+      const chUrl = stream.ytChannelId
+        ? `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(stream.ytChannelId)}&key=${encodeURIComponent(apiKey)}`
+        : `https://www.googleapis.com/youtube/v3/channels?part=statistics&forHandle=${encodeURIComponent(DEFAULT_YT_HANDLE)}&key=${encodeURIComponent(apiKey)}`;
+
+      const chRes = await fetch(chUrl);
+      const chData = await chRes.json();
+      const subCount = chData?.items?.[0]?.statistics?.subscriberCount;
+      if (subCount !== undefined) {
+        fs.writeFileSync(subsFile, `SUBSCRIBERS: ${Number(subCount).toLocaleString()}`);
       }
 
+      // 2. Get activeLiveChatId from your live video ID (if provided)
       if (stream.ytLiveVideoId && !liveChatId) {
         const vidRes = await fetch(
-          `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(stream.ytLiveVideoId)}&key=${encodeURIComponent(stream.ytApiKey)}`
+          `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(stream.ytLiveVideoId)}&key=${encodeURIComponent(apiKey)}`
         );
         const vidData = await vidRes.json();
         liveChatId = vidData?.items?.[0]?.liveStreamingDetails?.activeLiveChatId || null;
       }
 
+      // 3. Latest Live Chat message
       if (liveChatId) {
         const chatRes = await fetch(
-          `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(liveChatId)}&part=snippet,authorDetails&maxResults=10&key=${encodeURIComponent(stream.ytApiKey)}`
+          `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(liveChatId)}&part=snippet,authorDetails&maxResults=10&key=${encodeURIComponent(apiKey)}`
         );
         const chatData = await chatRes.json();
         const items = chatData?.items || [];
@@ -90,7 +98,7 @@ function startOverlayPoller(stream) {
           const latest = items[items.length - 1];
           const author = sanitizeOverlayText(latest?.authorDetails?.displayName || 'Viewer');
           const msg = sanitizeOverlayText(latest?.snippet?.displayMessage || '');
-          fs.writeFileSync(chatFile, `${author}: ${msg}`.slice(0, 75));
+          fs.writeFileSync(chatFile, `${author}: ${msg}`.slice(0, 50));
         }
       }
     } catch (err) {
@@ -111,56 +119,46 @@ function stopOverlayPoller(streamId) {
 
 function startFFmpeg(stream) {
   const rtmpDestination = `${stream.rtmpUrl.replace(/\/$/, '')}/${stream.streamKey}`;
-  const hasOverlay = Boolean(stream.ytApiKey && (stream.ytChannelId || stream.ytLiveVideoId));
+  const apiKey = stream.ytApiKey || DEFAULT_YT_API_KEY;
+  const subsFile = path.join(overlayDir, `${stream.id}-subs.txt`);
+  const chatFile = path.join(overlayDir, `${stream.id}-chat.txt`);
+  const fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+
+  startOverlayPoller(stream);
+
+  const drawFilters = [
+    `drawtext=fontfile=${fontPath}:textfile=${subsFile}:reload=1:fontcolor=white:fontsize=26:box=1:boxcolor=black@0.7:boxborderw=8:x=(w-text_w)/2:y=120`
+  ];
+  if (stream.ytLiveVideoId) {
+    drawFilters.push(
+      `drawtext=fontfile=${fontPath}:textfile=${chatFile}:reload=1:fontcolor=yellow:fontsize=20:box=1:boxcolor=black@0.7:boxborderw=8:x=20:y=h-th-180`
+    );
+  }
 
   const args = [
     '-re',
     '-fflags', '+genpts',
     '-stream_loop', '-1',
-    '-i', stream.videoPath
+    '-i', stream.videoPath,
+    '-vf', `scale=480:854,${drawFilters.join(',')}`,
+    '-r', '24',
+    '-threads', '1',
+    '-c:v', 'libx264',
+    '-preset', 'ultrafast',
+    '-tune', 'zerolatency',
+    '-b:v', '800k',
+    '-maxrate', '800k',
+    '-bufsize', '1600k',
+    '-pix_fmt', 'yuv420p',
+    '-g', '48',
+    '-c:a', 'aac',
+    '-b:a', '96k',
+    '-ar', '44100',
+    '-f', 'flv',
+    rtmpDestination
   ];
 
-  if (hasOverlay) {
-    startOverlayPoller(stream);
-    const subsFile = path.join(overlayDir, `${stream.id}-subs.txt`);
-    const chatFile = path.join(overlayDir, `${stream.id}-chat.txt`);
-    const fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
-
-    const drawFilters = [];
-    if (stream.ytChannelId) {
-      drawFilters.push(
-        `drawtext=fontfile=${fontPath}:textfile=${subsFile}:reload=1:fontcolor=white:fontsize=24:box=1:boxcolor=black@0.65:boxborderw=6:x=20:y=20`
-      );
-    }
-    if (stream.ytLiveVideoId) {
-      drawFilters.push(
-        `drawtext=fontfile=${fontPath}:textfile=${chatFile}:reload=1:fontcolor=yellow:fontsize=20:box=1:boxcolor=black@0.65:boxborderw=6:x=20:y=h-th-20`
-      );
-    }
-
-    args.push(
-      '-vf', `scale=854:480,${drawFilters.join(',')}`,
-      '-r', '24',
-      '-threads', '1',
-      '-c:v', 'libx264',
-      '-preset', 'ultrafast',
-      '-tune', 'zerolatency',
-      '-b:v', '800k',
-      '-maxrate', '800k',
-      '-bufsize', '1600k',
-      '-pix_fmt', 'yuv420p',
-      '-g', '48',
-      '-c:a', 'aac',
-      '-b:a', '96k',
-      '-ar', '44100',
-      '-f', 'flv',
-      rtmpDestination
-    );
-  } else {
-    args.push('-c', 'copy', '-f', 'flv', rtmpDestination);
-  }
-
-  console.log(`[Stream ${stream.id}] Starting FFmpeg (overlay: ${hasOverlay ? 'ON' : 'OFF'})...`);
+  console.log(`[Stream ${stream.id}] Starting FFmpeg (9:16 vertical overlay ON)...`);
   const proc = spawn('ffmpeg', args);
   activeProcesses[stream.id] = proc;
 
@@ -201,7 +199,7 @@ app.post('/api/go-live', upload.single('video'), (req, res) => {
     streamKey: streamKey.trim(),
     videoPath: req.file.path,
     videoName: req.file.originalname,
-    ytApiKey: (ytApiKey || '').trim(),
+    ytApiKey: (ytApiKey || DEFAULT_YT_API_KEY).trim(),
     ytChannelId: (ytChannelId || '').trim(),
     ytLiveVideoId: (ytLiveVideoId || '').trim(),
     status: 'live',
