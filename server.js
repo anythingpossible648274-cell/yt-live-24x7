@@ -11,7 +11,9 @@ app.use(express.json());
 app.use(express.static('Public'));
 
 const uploadDir = path.join(__dirname, 'uploads');
+const overlayDir = path.join(__dirname, 'overlays');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+if (!fs.existsSync(overlayDir)) fs.mkdirSync(overlayDir, { recursive: true });
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadDir),
@@ -24,7 +26,9 @@ let streams = [];
 if (fs.existsSync(HISTORY_FILE)) {
   try { streams = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch {}
 }
+
 const activeProcesses = {};
+const activePollers = {};
 
 function saveStreams() {
   fs.writeFileSync(HISTORY_FILE, JSON.stringify(streams, null, 2));
@@ -38,35 +42,156 @@ streams.forEach(s => {
 });
 saveStreams();
 
+function sanitizeOverlayText(text) {
+  return String(text || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[:'%\\]/g, '')
+    .trim();
+}
+
+function startOverlayPoller(stream) {
+  if (!stream.ytApiKey) return;
+
+  const subsFile = path.join(overlayDir, `${stream.id}-subs.txt`);
+  const chatFile = path.join(overlayDir, `${stream.id}-chat.txt`);
+  fs.writeFileSync(subsFile, 'SUBSCRIBERS: Loading...');
+  fs.writeFileSync(chatFile, 'Chat: Waiting for messages...');
+
+  let liveChatId = null;
+
+  async function poll() {
+    try {
+      if (stream.ytChannelId) {
+        const chRes = await fetch(
+          `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(stream.ytChannelId)}&key=${encodeURIComponent(stream.ytApiKey)}`
+        );
+        const chData = await chRes.json();
+        const subCount = chData?.items?.[0]?.statistics?.subscriberCount;
+        if (subCount !== undefined) {
+          fs.writeFileSync(subsFile, `SUBSCRIBERS: ${Number(subCount).toLocaleString()}`);
+        }
+      }
+
+      if (stream.ytLiveVideoId && !liveChatId) {
+        const vidRes = await fetch(
+          `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(stream.ytLiveVideoId)}&key=${encodeURIComponent(stream.ytApiKey)}`
+        );
+        const vidData = await vidRes.json();
+        liveChatId = vidData?.items?.[0]?.liveStreamingDetails?.activeLiveChatId || null;
+      }
+
+      if (liveChatId) {
+        const chatRes = await fetch(
+          `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(liveChatId)}&part=snippet,authorDetails&maxResults=10&key=${encodeURIComponent(stream.ytApiKey)}`
+        );
+        const chatData = await chatRes.json();
+        const items = chatData?.items || [];
+        if (items.length > 0) {
+          const latest = items[items.length - 1];
+          const author = sanitizeOverlayText(latest?.authorDetails?.displayName || 'Viewer');
+          const msg = sanitizeOverlayText(latest?.snippet?.displayMessage || '');
+          fs.writeFileSync(chatFile, `${author}: ${msg}`.slice(0, 75));
+        }
+      }
+    } catch (err) {
+      console.error(`[Overlay ${stream.id}] API poll error:`, err.message);
+    }
+  }
+
+  poll();
+  activePollers[stream.id] = setInterval(poll, 15000);
+}
+
+function stopOverlayPoller(streamId) {
+  if (activePollers[streamId]) {
+    clearInterval(activePollers[streamId]);
+    delete activePollers[streamId];
+  }
+}
+
 function startFFmpeg(stream) {
   const rtmpDestination = `${stream.rtmpUrl.replace(/\/$/, '')}/${stream.streamKey}`;
+  const hasOverlay = Boolean(stream.ytApiKey && (stream.ytChannelId || stream.ytLiveVideoId));
 
-  // Lightweight stream copy mode for low-RAM free servers
   const args = [
     '-re',
+    '-fflags', '+genpts',
     '-stream_loop', '-1',
-    '-i', stream.videoPath,
-    '-c', 'copy',
-    '-f', 'flv',
-    rtmpDestination
+    '-i', stream.videoPath
   ];
 
+  if (hasOverlay) {
+    startOverlayPoller(stream);
+    const subsFile = path.join(overlayDir, `${stream.id}-subs.txt`);
+    const chatFile = path.join(overlayDir, `${stream.id}-chat.txt`);
+    const fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+
+    const drawFilters = [];
+    if (stream.ytChannelId) {
+      drawFilters.push(
+        `drawtext=fontfile=${fontPath}:textfile=${subsFile}:reload=1:fontcolor=white:fontsize=24:box=1:boxcolor=black@0.65:boxborderw=6:x=20:y=20`
+      );
+    }
+    if (stream.ytLiveVideoId) {
+      drawFilters.push(
+        `drawtext=fontfile=${fontPath}:textfile=${chatFile}:reload=1:fontcolor=yellow:fontsize=20:box=1:boxcolor=black@0.65:boxborderw=6:x=20:y=h-th-20`
+      );
+    }
+
+    // Re-encode at lightweight 480p 24fps so Render free tier doesn't crash
+    args.push(
+      '-vf', `scale=854:480,${drawFilters.join(',')}`,
+      '-r', '24',
+      '-threads', '1',
+      '-c:v', 'libx264',
+      '-preset', 'ultrafast',
+      '-tune', 'zerolatency',
+      '-b:v', '800k',
+      '-maxrate', '800k',
+      '-bufsize', '1600k',
+      '-pix_fmt', 'yuv420p',
+      '-g', '48',
+      '-c:a', 'aac',
+      '-b:a', '96k',
+      '-ar', '44100',
+      '-f', 'flv',
+      rtmpDestination
+    );
+  } else {
+    // No overlay = ultra-lightweight copy mode (best 24/7 stability)
+    args.push('-c', 'copy', '-f', 'flv', rtmpDestination);
+  }
+
+  console.log(`[Stream ${stream.id}] Starting FFmpeg (overlay: ${hasOverlay ? 'ON' : 'OFF'})...`);
   const proc = spawn('ffmpeg', args);
   activeProcesses[stream.id] = proc;
 
-  proc.on('close', () => {
+  proc.stderr.on('data', (data) => {
+    const line = data.toString().trim();
+    if (line.includes('Error') || line.includes('error') || line.includes('Failed') || line.includes('Connection') || line.includes('Broken')) {
+      console.error(`[FFmpeg ${stream.id}] ${line}`);
+    }
+  });
+
+  proc.on('close', (code) => {
+    console.log(`[Stream ${stream.id}] FFmpeg exited with code ${code}`);
     delete activeProcesses[stream.id];
+    stopOverlayPoller(stream.id);
+
     const current = streams.find(s => s.id === stream.id);
     if (current && current.status === 'live') {
-      current.status = 'ended';
-      current.endedAt = new Date().toISOString();
-      saveStreams();
+      console.log(`[Stream ${stream.id}] Auto-restarting in 3 seconds...`);
+      setTimeout(() => {
+        if (current.status === 'live' && fs.existsSync(current.videoPath)) {
+          startFFmpeg(current);
+        }
+      }, 3000);
     }
   });
 }
 
 app.post('/api/go-live', upload.single('video'), (req, res) => {
-  const { title, rtmpUrl, streamKey } = req.body;
+  const { title, rtmpUrl, streamKey, ytApiKey, ytChannelId, ytLiveVideoId } = req.body;
   if (!req.file || !rtmpUrl || !streamKey) {
     return res.status(400).json({ error: 'Video, RTMP URL, and Stream Key are required.' });
   }
@@ -78,6 +203,9 @@ app.post('/api/go-live', upload.single('video'), (req, res) => {
     streamKey: streamKey.trim(),
     videoPath: req.file.path,
     videoName: req.file.originalname,
+    ytApiKey: (ytApiKey || '').trim(),
+    ytChannelId: (ytChannelId || '').trim(),
+    ytLiveVideoId: (ytLiveVideoId || '').trim(),
     status: 'live',
     startedAt: new Date().toISOString(),
     endedAt: null
@@ -98,12 +226,13 @@ app.post('/api/streams/:id/pause', (req, res) => {
   const stream = streams.find(s => s.id === req.params.id);
   if (!stream) return res.status(404).json({ error: 'Stream not found' });
 
+  stream.status = 'paused';
+  saveStreams();
   if (activeProcesses[stream.id]) {
     activeProcesses[stream.id].kill('SIGINT');
     delete activeProcesses[stream.id];
   }
-  stream.status = 'paused';
-  saveStreams();
+  stopOverlayPoller(stream.id);
   res.json({ success: true, stream });
 });
 
@@ -120,39 +249,4 @@ app.post('/api/streams/:id/resume', (req, res) => {
   res.json({ success: true, stream });
 });
 
-app.post('/api/streams/:id/end', (req, res) => {
-  const stream = streams.find(s => s.id === req.params.id);
-  if (!stream) return res.status(404).json({ error: 'Stream not found' });
-
-  if (activeProcesses[stream.id]) {
-    activeProcesses[stream.id].kill('SIGKILL');
-    delete activeProcesses[stream.id];
-  }
-  stream.status = 'ended';
-  stream.endedAt = new Date().toISOString();
-  saveStreams();
-  res.json({ success: true, stream });
-});
-
-app.post('/api/streams/:id/key', (req, res) => {
-  const { newStreamKey } = req.body;
-  const stream = streams.find(s => s.id === req.params.id);
-  if (!stream) return res.status(404).json({ error: 'Stream not found' });
-  if (!newStreamKey) return res.status(400).json({ error: 'New stream key required' });
-
-  const wasLive = stream.status === 'live';
-  if (activeProcesses[stream.id]) {
-    activeProcesses[stream.id].kill('SIGINT');
-    delete activeProcesses[stream.id];
-  }
-
-  stream.streamKey = newStreamKey.trim();
-  saveStreams();
-
-  if (wasLive) {
-    startFFmpeg(stream);
-  }
-  res.json({ success: true, stream });
-});
-
-app.listen(PORT, '0.0.0.0', () => console.log(`24/7 Live Server running on port ${PORT}`));
+app.post('/api
