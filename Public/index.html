@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>24/7 YouTube Live Studio</title>
+  <title>24/7 Live Studio — YouTube & Rooter</title>
   <style>
     :root {
       --bg: #0a1128;
       --card: #121f3d;
       --accent: #3b82f6;
       --accent-hover: #2563eb;
+      --rooter: #00b894;
       --text: #f1f5f9;
       --muted: #94a3b8;
       --danger: #ef4444;
@@ -19,24 +20,35 @@
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; }
     .container { max-width: 720px; margin: 0 auto; }
-    h1 { font-size: 1.4rem; text-align: center; margin-bottom: 16px; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    h1 { font-size: 1.35rem; text-align: center; margin-bottom: 16px; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 16px; }
     .tab-btn {
-      flex: 1; padding: 12px; border: none; border-radius: 10px;
-      background: var(--card); color: var(--muted); font-weight: 600; cursor: pointer;
+      flex: 1; padding: 11px 6px; border: none; border-radius: 10px;
+      background: var(--card); color: var(--muted); font-weight: 600; font-size: 0.85rem; cursor: pointer;
     }
     .tab-btn.active { background: var(--accent); color: white; }
+    .tab-btn.active-rooter { background: var(--rooter); color: #052e23; }
     .card { background: var(--card); border-radius: 14px; padding: 18px; margin-bottom: 14px; }
     label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
-    input[type="text"], input[type="file"] {
+    input[type="text"], input[type="password"], input[type="file"] {
       width: 100%; padding: 11px; border-radius: 8px; border: 1px solid #1e3a8a;
       background: #0f172a; color: white; font-size: 0.95rem;
     }
+    .checkbox-row {
+      display: flex; align-items: center; gap: 10px; margin-top: 12px;
+      font-size: 0.9rem; color: var(--text); cursor: pointer;
+    }
+    .checkbox-row input { width: 18px; height: 18px; }
+    .overlay-box {
+      margin-top: 12px; padding: 12px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.7); border: 1px solid #1e3a8a;
+    }
     .btn {
-      width: 100%; padding: 12px; margin-top: 14px; border: none; border-radius: 8px;
+      width: 100%; padding: 12px; margin-top: 16px; border: none; border-radius: 8px;
       font-weight: 600; font-size: 1rem; cursor: pointer; color: white; background: var(--accent);
     }
-    .btn:hover { background: var(--accent-hover); }
+    .btn-rooter { background: var(--rooter); color: #052e23; }
+    .btn:hover { opacity: 0.92; }
     .btn-sm { padding: 8px 12px; font-size: 0.82rem; width: auto; margin-top: 0; }
     .btn-danger { background: var(--danger); }
     .btn-warning { background: var(--warning); color: #111; }
@@ -47,81 +59,139 @@
     .badge.live { background: rgba(239,68,68,0.2); color: #f87171; }
     .badge.paused { background: rgba(245,158,11,0.2); color: #fbbf24; }
     .badge.ended { background: rgba(148,163,184,0.2); color: #cbd5e1; }
+    .badge.yt { background: rgba(239,68,68,0.18); color: #fca5a5; margin-right: 6px; }
+    .badge.rt { background: rgba(0,184,148,0.2); color: #5eead4; margin-right: 6px; }
     .stream-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    .stream-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; word-break: break-all; }
+    .stream-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; word-break: break-all; line-height: 1.5; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .hidden { display: none; }
-    #statusMsg { text-align: center; margin-top: 10px; font-size: 0.9rem; color: #60a5fa; }
+    .msg { text-align: center; margin-top: 10px; font-size: 0.9rem; color: #60a5fa; }
   </style>
 </head>
 <body>
   <div class="container">
-    <h1>🔴 24/7 YouTube Live Studio</h1>
+    <h1>🔴 24/7 Live Studio</h1>
 
     <div class="tabs">
-      <button class="tab-btn active" onclick="switchTab('new')">Go Live</button>
-      <button class="tab-btn" onclick="switchTab('manage')">Live & Past Streams</button>
+      <button class="tab-btn active" onclick="switchTab('youtube')">Go Live (YT)</button>
+      <button class="tab-btn" onclick="switchTab('rooter')">Go Live (Rooter)</button>
+      <button class="tab-btn" onclick="switchTab('manage')">Streams</button>
     </div>
 
-    <!-- TAB 1: GO LIVE -->
-    <div id="tab-new" class="card">
-      <form id="liveForm">
+    <!-- TAB 1: YOUTUBE -->
+    <div id="tab-youtube" class="card">
+      <form id="ytForm">
+        <input type="hidden" name="platform" value="youtube" />
+
         <label>Stream Title</label>
-        <input type="text" name="title" placeholder="e.g. Lofi Beats 24/7" required />
+        <input type="text" name="title" placeholder="e.g. YT 24/7 Live" required />
 
         <label>YouTube RTMP URL</label>
         <input type="text" name="rtmpUrl" value="rtmp://a.rtmp.youtube.com/live2" required />
 
         <label>YouTube Stream Key</label>
-        <input type="text" name="streamKey" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx" required />
+        <input type="password" name="streamKey" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx" required />
 
-        <label>Upload Pre-Recorded Video (MP4)</label>
+        <label>Upload Video (MP4)</label>
         <input type="file" name="video" accept="video/*" required />
 
-        <button type="submit" class="btn">🚀 Go Live (24/7 Loop)</button>
+        <label class="checkbox-row">
+          <input type="checkbox" id="toggleOverlay" name="enableOverlay" value="true" checked />
+          Show Live Sub Count (@youmustknow-d7u) & Chat Overlay
+        </label>
+
+        <div id="overlayFields" class="overlay-box">
+          <label>Live Stream Video ID (11 chars — optional, for chat)</label>
+          <input type="text" name="ytLiveVideoId" placeholder="e.g. AbCdEf12345" />
+        </div>
+
+        <button type="submit" class="btn">🚀 Go Live on YouTube</button>
       </form>
-      <div id="statusMsg"></div>
+      <div id="ytMsg" class="msg"></div>
     </div>
 
-    <!-- TAB 2: MANAGE STREAMS -->
+    <!-- TAB 2: ROOTER -->
+    <div id="tab-rooter" class="card hidden">
+      <form id="rooterForm">
+        <input type="hidden" name="platform" value="rooter" />
+
+        <label>Stream Title</label>
+        <input type="text" name="title" placeholder="e.g. FF 24x7 Live" required />
+
+        <label>Rooter RTMP / RTMPS URL</label>
+        <input type="text" name="rtmpUrl" placeholder="Paste RTMP URL from rooter.gg/studio" required />
+
+        <label>Rooter Stream Key</label>
+        <input type="password" name="streamKey" placeholder="Paste Stream Key from rooter.gg/studio" required />
+
+        <label>Upload Video (MP4)</label>
+        <input type="file" name="video" accept="video/*" required />
+
+        <button type="submit" class="btn btn-rooter">🟢 Go Live on Rooter (24/7 Loop)</button>
+      </form>
+      <div id="rooterMsg" class="msg" style="color:#5eead4;"></div>
+    </div>
+
+    <!-- TAB 3: MANAGE STREAMS -->
     <div id="tab-manage" class="hidden">
       <div id="streamsList">Loading streams...</div>
     </div>
   </div>
 
   <script>
+    document.getElementById('toggleOverlay').addEventListener('change', (e) => {
+      document.getElementById('overlayFields').classList.toggle('hidden', !e.target.checked);
+    });
+
     function switchTab(tab) {
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      if (tab === 'new') {
-        document.querySelectorAll('.tab-btn')[0].classList.add('active');
-        document.getElementById('tab-new').classList.remove('hidden');
-        document.getElementById('tab-manage').classList.add('hidden');
+      const btns = document.querySelectorAll('.tab-btn');
+      btns.forEach(b => b.classList.remove('active', 'active-rooter'));
+
+      document.getElementById('tab-youtube').classList.add('hidden');
+      document.getElementById('tab-rooter').classList.add('hidden');
+      document.getElementById('tab-manage').classList.add('hidden');
+
+      if (tab === 'youtube') {
+        btns[0].classList.add('active');
+        document.getElementById('tab-youtube').classList.remove('hidden');
+      } else if (tab === 'rooter') {
+        btns[1].classList.add('active-rooter');
+        document.getElementById('tab-rooter').classList.remove('hidden');
       } else {
-        document.querySelectorAll('.tab-btn')[1].classList.add('active');
-        document.getElementById('tab-new').classList.add('hidden');
+        btns[2].classList.add('active');
         document.getElementById('tab-manage').classList.remove('hidden');
         loadStreams();
       }
     }
 
-    document.getElementById('liveForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const msg = document.getElementById('statusMsg');
-      msg.textContent = 'Uploading video & starting stream... please wait.';
-      const formData = new FormData(e.target);
+    async function submitStream(formId, msgId, label) {
+      const form = document.getElementById(formId);
+      const msg = document.getElementById(msgId);
+      msg.textContent = `Uploading video & starting ${label} stream...`;
+      const formData = new FormData(form);
 
       try {
         const res = await fetch('/api/go-live', { method: 'POST', body: formData });
         const data = await res.json();
         if (data.success) {
-          msg.textContent = '✅ Stream is LIVE in the background! You can close this page.';
-          e.target.reset();
+          msg.textContent = `✅ ${label} stream is LIVE in the background!`;
+          form.reset();
         } else {
           msg.textContent = '❌ ' + (data.error || 'Failed to start stream');
         }
       } catch (err) {
         msg.textContent = '❌ Upload error. Check server connection.';
       }
+    }
+
+    document.getElementById('ytForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitStream('ytForm', 'ytMsg', 'YouTube');
+    });
+
+    document.getElementById('rooterForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitStream('rooterForm', 'rooterMsg', 'Rooter');
     });
 
     async function loadStreams() {
@@ -137,7 +207,10 @@
       container.innerHTML = streams.map(s => `
         <div class="card">
           <div class="stream-header">
-            <strong>${s.title}</strong>
+            <div>
+              <span class="badge ${s.platform === 'rooter' ? 'rt' : 'yt'}">${s.platform === 'rooter' ? 'Rooter' : 'YouTube'}</span>
+              <strong>${s.title}</strong>
+            </div>
             <span class="badge ${s.status}">${s.status}</span>
           </div>
           <div class="stream-meta">
@@ -162,7 +235,7 @@
     }
 
     async function changeKey(id) {
-      const newStreamKey = prompt('Enter new YouTube Stream Key:');
+      const newStreamKey = prompt('Enter new Stream Key:');
       if (!newStreamKey) return;
       await fetch(`/api/streams/${id}/key`, {
         method: 'POST',
