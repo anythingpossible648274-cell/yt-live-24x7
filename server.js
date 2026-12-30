@@ -7,7 +7,7 @@ const fs = require('fs');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Built-in defaults for @YouMustKnow-d7u
+// Built-in defaults for YouTube @YouMustKnow-d7u
 const DEFAULT_YT_API_KEY = 'AIzaSyBlAmR8yvv-lsFm1erXfFgfWRtui2z8xgs';
 const DEFAULT_YT_HANDLE = 'youmustknow-d7u';
 
@@ -54,6 +54,7 @@ function sanitizeOverlayText(text) {
 }
 
 function startOverlayPoller(stream) {
+  if (stream.platform !== 'youtube') return;
   const apiKey = stream.ytApiKey || DEFAULT_YT_API_KEY;
   if (!apiKey) return;
 
@@ -66,7 +67,6 @@ function startOverlayPoller(stream) {
 
   async function poll() {
     try {
-      // 1. Live Subscriber Count via Channel ID or @handle
       const chUrl = stream.ytChannelId
         ? `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(stream.ytChannelId)}&key=${encodeURIComponent(apiKey)}`
         : `https://www.googleapis.com/youtube/v3/channels?part=statistics&forHandle=${encodeURIComponent(DEFAULT_YT_HANDLE)}&key=${encodeURIComponent(apiKey)}`;
@@ -78,7 +78,6 @@ function startOverlayPoller(stream) {
         fs.writeFileSync(subsFile, `SUBSCRIBERS: ${Number(subCount).toLocaleString()}`);
       }
 
-      // 2. Get activeLiveChatId from your live video ID (if provided)
       if (stream.ytLiveVideoId && !liveChatId) {
         const vidRes = await fetch(
           `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(stream.ytLiveVideoId)}&key=${encodeURIComponent(apiKey)}`
@@ -87,7 +86,6 @@ function startOverlayPoller(stream) {
         liveChatId = vidData?.items?.[0]?.liveStreamingDetails?.activeLiveChatId || null;
       }
 
-      // 3. Latest Live Chat message
       if (liveChatId) {
         const chatRes = await fetch(
           `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(liveChatId)}&part=snippet,authorDetails&maxResults=10&key=${encodeURIComponent(apiKey)}`
@@ -118,47 +116,56 @@ function stopOverlayPoller(streamId) {
 }
 
 function startFFmpeg(stream) {
-  const rtmpDestination = `${stream.rtmpUrl.replace(/\/$/, '')}/${stream.streamKey}`;
-  const apiKey = stream.ytApiKey || DEFAULT_YT_API_KEY;
-  const subsFile = path.join(overlayDir, `${stream.id}-subs.txt`);
-  const chatFile = path.join(overlayDir, `${stream.id}-chat.txt`);
-  const fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
-
-  startOverlayPoller(stream);
-
-  const drawFilters = [
-    `drawtext=fontfile=${fontPath}:textfile=${subsFile}:reload=1:fontcolor=white:fontsize=26:box=1:boxcolor=black@0.7:boxborderw=8:x=(w-text_w)/2:y=120`
-  ];
-  if (stream.ytLiveVideoId) {
-    drawFilters.push(
-      `drawtext=fontfile=${fontPath}:textfile=${chatFile}:reload=1:fontcolor=yellow:fontsize=20:box=1:boxcolor=black@0.7:boxborderw=8:x=20:y=h-th-180`
-    );
-  }
+  const cleanUrl = stream.rtmpUrl.trim().replace(/\/$/, '');
+  const rtmpDestination = `${cleanUrl}/${stream.streamKey.trim()}`;
 
   const args = [
     '-re',
     '-fflags', '+genpts',
     '-stream_loop', '-1',
-    '-i', stream.videoPath,
-    '-vf', `scale=480:854,${drawFilters.join(',')}`,
-    '-r', '24',
-    '-threads', '1',
-    '-c:v', 'libx264',
-    '-preset', 'ultrafast',
-    '-tune', 'zerolatency',
-    '-b:v', '800k',
-    '-maxrate', '800k',
-    '-bufsize', '1600k',
-    '-pix_fmt', 'yuv420p',
-    '-g', '48',
-    '-c:a', 'aac',
-    '-b:a', '96k',
-    '-ar', '44100',
-    '-f', 'flv',
-    rtmpDestination
+    '-i', stream.videoPath
   ];
 
-  console.log(`[Stream ${stream.id}] Starting FFmpeg (9:16 vertical overlay ON)...`);
+  if (stream.platform === 'youtube' && stream.enableOverlay) {
+    const subsFile = path.join(overlayDir, `${stream.id}-subs.txt`);
+    const chatFile = path.join(overlayDir, `${stream.id}-chat.txt`);
+    const fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+
+    startOverlayPoller(stream);
+
+    const drawFilters = [
+      `drawtext=fontfile=${fontPath}:textfile=${subsFile}:reload=1:fontcolor=white:fontsize=26:box=1:boxcolor=black@0.7:boxborderw=8:x=(w-text_w)/2:y=120`
+    ];
+    if (stream.ytLiveVideoId) {
+      drawFilters.push(
+        `drawtext=fontfile=${fontPath}:textfile=${chatFile}:reload=1:fontcolor=yellow:fontsize=20:box=1:boxcolor=black@0.7:boxborderw=8:x=20:y=h-th-180`
+      );
+    }
+
+    args.push(
+      '-vf', `scale=480:854,${drawFilters.join(',')}`,
+      '-r', '24',
+      '-threads', '1',
+      '-c:v', 'libx264',
+      '-preset', 'ultrafast',
+      '-tune', 'zerolatency',
+      '-b:v', '800k',
+      '-maxrate', '800k',
+      '-bufsize', '1600k',
+      '-pix_fmt', 'yuv420p',
+      '-g', '48',
+      '-c:a', 'aac',
+      '-b:a', '96k',
+      '-ar', '44100',
+      '-f', 'flv',
+      rtmpDestination
+    );
+  } else {
+    // Ultra-lightweight copy mode for Rooter (and YouTube when overlay is off)
+    args.push('-c', 'copy', '-f', 'flv', rtmpDestination);
+  }
+
+  console.log(`[${stream.platform.toUpperCase()} ${stream.id}] Starting FFmpeg...`);
   const proc = spawn('ffmpeg', args);
   activeProcesses[stream.id] = proc;
 
@@ -187,18 +194,32 @@ function startFFmpeg(stream) {
 }
 
 app.post('/api/go-live', upload.single('video'), (req, res) => {
-  const { title, rtmpUrl, streamKey, ytApiKey, ytChannelId, ytLiveVideoId } = req.body;
+  const {
+    platform,
+    title,
+    rtmpUrl,
+    streamKey,
+    enableOverlay,
+    ytApiKey,
+    ytChannelId,
+    ytLiveVideoId
+  } = req.body;
+
   if (!req.file || !rtmpUrl || !streamKey) {
     return res.status(400).json({ error: 'Video, RTMP URL, and Stream Key are required.' });
   }
 
+  const chosenPlatform = platform === 'rooter' ? 'rooter' : 'youtube';
+
   const stream = {
     id: Date.now().toString(),
+    platform: chosenPlatform,
     title: title || req.file.originalname,
     rtmpUrl: rtmpUrl.trim(),
     streamKey: streamKey.trim(),
     videoPath: req.file.path,
     videoName: req.file.originalname,
+    enableOverlay: chosenPlatform === 'youtube' && (enableOverlay === 'true' || enableOverlay === 'on'),
     ytApiKey: (ytApiKey || DEFAULT_YT_API_KEY).trim(),
     ytChannelId: (ytChannelId || '').trim(),
     ytLiveVideoId: (ytLiveVideoId || '').trim(),
